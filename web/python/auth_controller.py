@@ -55,17 +55,10 @@ class AuthController:
             self.user_repository.delete_session(token)
         return {'status': 'ok', 'message': 'Logged out successfully'}
 
-    def get_or_create_user(self, token: Optional[str]) -> Tuple[User, Optional[str]]:
-        """
-        Resolves the user from session token. If none or expired, generates a guest session.
-        Returns (User, new_token_if_created).
-        """
-        if token:
-            user = self.user_repository.get_user_by_session(token)
-            if user:
-                return user, None
+    def get_user(self, token: Optional[str]) -> Optional[User]:
+        if not token:
+            return None
+        return self.user_repository.get_user_by_session(token)
 
-        # Create guest user and session
-        guest_user = self.user_repository.create_guest_user()
-        new_token = self.user_repository.create_session(guest_user.id)
-        return guest_user, new_token
+    def flush(self) -> None:
+        self.user_repository.flush()

@@ -4624,31 +4624,38 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 
-  let currentAppUser = { id: 'guest', username: 'Guest', is_guest: true };
+  let currentAppUser = null;
+
+  function openUserAuthModal() {
+    const modalEl = document.getElementById('modalUserAuth');
+    if (modalEl && window.bootstrap) {
+      bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    }
+  }
 
   function updateAppUserUI(user) {
-    if (!user) return;
-    currentAppUser = user;
+    currentAppUser = user || null;
+    const isAuthenticated = Boolean(currentAppUser && !currentAppUser.is_guest);
     const nameLabel = document.getElementById('lblCurrentUserName');
     if (nameLabel) {
-      nameLabel.textContent = user.username;
+      nameLabel.textContent = isAuthenticated ? currentAppUser.username : 'Log In';
     }
     const authModalName = document.getElementById('authModalCurrentUsername');
     if (authModalName) {
-      authModalName.textContent = user.username;
+      authModalName.textContent = isAuthenticated ? currentAppUser.username : 'Not Logged In';
     }
     const authModalBadge = document.getElementById('authModalUserBadge');
     if (authModalBadge) {
-      authModalBadge.textContent = user.is_guest ? 'Guest Session' : 'Registered Vault';
-      authModalBadge.className = user.is_guest ? 'badge bg-label-warning font-monospace py-1 px-2' : 'badge bg-label-success font-monospace py-1 px-2';
+      authModalBadge.textContent = isAuthenticated ? 'Registered Vault' : 'Login Required';
+      authModalBadge.className = isAuthenticated ? 'badge bg-label-success font-monospace py-1 px-2' : 'badge bg-label-warning font-monospace py-1 px-2';
     }
     const charVaultUser = document.getElementById('charModalVaultUser');
     if (charVaultUser) {
-      charVaultUser.textContent = user.username;
+      charVaultUser.textContent = isAuthenticated ? currentAppUser.username : 'Not Logged In';
     }
     const logoutBtn = document.getElementById('btnLogoutUser');
     if (logoutBtn) {
-      logoutBtn.style.display = user.is_guest ? 'none' : '';
+      logoutBtn.style.display = isAuthenticated ? '' : 'none';
     }
   }
 
@@ -4656,8 +4663,10 @@ document.addEventListener('DOMContentLoaded', function () {
     fetch('/api/auth/me')
       .then(r => r.json())
       .then(data => {
-        if (data.status === 'ok' && data.user) {
+        if (data.status === 'ok' && data.authenticated && data.user) {
           updateAppUserUI(data.user);
+        } else {
+          updateAppUserUI(null);
         }
       })
       .catch(console.warn);
@@ -4786,18 +4795,14 @@ document.addEventListener('DOMContentLoaded', function () {
         fetch('/api/auth/logout', { method: 'POST' })
           .then(r => r.json())
           .then(() => {
-            showToast('Logged out. Switched to Guest session.', 'info');
-            fetch('/api/auth/me')
-              .then(r => r.json())
-              .then(d => {
-                updateAppUserUI(d.user || { id: 'guest', username: 'Guest', is_guest: true });
-                const authModal = document.getElementById('modalUserAuth');
-                if (authModal && window.bootstrap) {
-                  const m = bootstrap.Modal.getInstance(authModal);
-                  if (m) m.hide();
-                }
-                loadCharactersList();
-              });
+            updateAppUserUI(null);
+            showToast('Logged out.', 'info');
+            const authModal = document.getElementById('modalUserAuth');
+            if (authModal && window.bootstrap) {
+              const m = bootstrap.Modal.getInstance(authModal);
+              if (m) m.hide();
+            }
+            loadCharactersList();
           })
           .catch(console.warn);
       });
@@ -4808,11 +4813,90 @@ document.addEventListener('DOMContentLoaded', function () {
     const container = document.getElementById('characters-list-container');
     const tplContainer = document.getElementById('templates-list-container');
     if (!container) return;
+
+    if (!currentAppUser) {
+      container.innerHTML = `
+        <div class="text-center py-4 text-body-secondary">
+          <i class="ti tabler-lock fs-3 d-block mb-2 opacity-75"></i>
+          Log in to access your private character vault.<br>
+          <button type="button" class="btn btn-sm btn-primary rounded-pill px-4 mt-3" id="btnPromptLoginFromChar">
+            <i class="ti tabler-login me-1"></i> Log In / Create Account
+          </button>
+        </div>
+      `;
+      document.getElementById('btnPromptLoginFromChar')?.addEventListener('click', () => {
+        const charModal = document.getElementById('modalCharacters');
+        if (charModal && window.bootstrap) {
+          bootstrap.Modal.getInstance(charModal)?.hide();
+        }
+        openUserAuthModal();
+      });
+
+      if (tplContainer) {
+        fetch('/api/templates')
+          .then(r => r.json())
+          .then(data => {
+            const templates = data.templates || [];
+            tplContainer.innerHTML = '';
+            const activeTemplates = templates.length > 0 ? templates : [{
+              name: 'Caspian Blade',
+              class: 'Omdura',
+              level: '12',
+              filename: 'Caspian_Blade.json'
+            }];
+            activeTemplates.forEach(t => {
+              const item = document.createElement('div');
+              item.className = 'p-2 rounded border bg-body d-flex align-items-center justify-content-between gap-2';
+              item.innerHTML = `
+                <div class="d-flex align-items-center gap-2">
+                  <span class="avatar avatar-xs rounded bg-label-info d-flex align-items-center justify-content-center">
+                    <i class="icon-base ti tabler-sparkles fs-6"></i>
+                  </span>
+                  <div>
+                    <strong class="text-heading small d-block">${escapeHtml(t.name)}</strong>
+                    <small class="text-body-secondary font-monospace" style="font-size: 0.7rem;">${escapeHtml(t.class)} • Lv ${t.level}</small>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-xs btn-outline-info rounded-pill px-2_5 btn-load-tpl" data-file="${escapeHtml(t.filename || 'Caspian_Blade.json')}">
+                  Use Template
+                </button>
+              `;
+              tplContainer.appendChild(item);
+            });
+            tplContainer.querySelectorAll('.btn-load-tpl').forEach(btn => {
+              btn.addEventListener('click', () => {
+                const filename = btn.getAttribute('data-file');
+                fetch(`/api/load-template?file=${encodeURIComponent(filename)}`)
+                  .then(r => r.json())
+                  .then(d => {
+                    populateSheetFromData(d);
+                    showToast(`Loaded template '${d.basic?.['in-name'] || filename}'`, 'info');
+                    const modalEl = document.getElementById('modalCharacters');
+                    if (modalEl && window.bootstrap) {
+                      bootstrap.Modal.getInstance(modalEl)?.hide();
+                    }
+                  });
+              });
+            });
+          })
+          .catch(console.warn);
+      }
+      return;
+    }
+
     container.innerHTML = '<div class="text-center py-3 text-body-secondary"><span class="spinner-border spinner-border-sm me-2"></span>Loading private sheets...</div>';
 
     fetch('/api/characters')
-      .then(r => r.json())
+      .then(r => {
+        if (r.status === 401) {
+          updateAppUserUI(null);
+          loadCharactersList();
+          return null;
+        }
+        return r.json();
+      })
       .then(data => {
+        if (!data) return;
         const list = data.characters || [];
         const templates = data.templates || [];
 
@@ -5473,6 +5557,12 @@ document.addEventListener('DOMContentLoaded', function () {
   const saveBtn = document.getElementById('btnSaveSheet');
   if (saveBtn) {
     saveBtn.addEventListener('click', () => {
+      if (!currentAppUser) {
+        showToast('Please log in to save characters to your vault.', 'warning');
+        openUserAuthModal();
+        return;
+      }
+
       saveAllData();
       saveBtn.classList.add('btn-success');
       saveBtn.classList.remove('btn-primary');
@@ -5484,8 +5574,15 @@ document.addEventListener('DOMContentLoaded', function () {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       })
-      .then(res => res.json())
+      .then(r => {
+        if (r.status === 401) {
+          updateAppUserUI(null);
+          throw new Error('AUTH_REQUIRED');
+        }
+        return r.json();
+      })
       .then(res => {
+        if (res.error) throw new Error(res.error);
         saveBtn.innerHTML = '<i class="icon-base ti tabler-check me-1"></i> Saved to Server';
         showToast(`Saved '${res.character_name || payload.basic['in-name']}' to server storage!`, 'success');
         setTimeout(() => {
@@ -5495,14 +5592,16 @@ document.addEventListener('DOMContentLoaded', function () {
         }, 1500);
       })
       .catch(err => {
+        saveBtn.classList.remove('btn-success');
+        saveBtn.classList.add('btn-primary');
+        saveBtn.innerHTML = '<i class="icon-base ti tabler-device-floppy me-1"></i> ' + (i18n.nav_save || 'Save');
+        if (err.message === 'AUTH_REQUIRED') {
+          showToast('Session required. Please log in to save.', 'warning');
+          openUserAuthModal();
+          return;
+        }
         console.warn('Server save error, falling back to local cookies:', err);
-        saveBtn.innerHTML = '<i class="icon-base ti tabler-cookie me-1"></i> Cached in Cookies';
         showToast('Character cached in web cookies and local storage!', 'warning');
-        setTimeout(() => {
-          saveBtn.classList.remove('btn-success');
-          saveBtn.classList.add('btn-primary');
-          saveBtn.innerHTML = '<i class="icon-base ti tabler-device-floppy me-1"></i> ' + (i18n.nav_save || 'Save');
-        }, 1500);
       });
     });
   }
@@ -5584,7 +5683,7 @@ document.addEventListener('DOMContentLoaded', function () {
   onClassOrLevelChange();
 
   if (shouldLoadExample) {
-    fetch('/api/load-character?file=Caspian_Blade.json')
+    fetch('/api/load-template?file=Caspian_Blade.json')
       .then(response => {
         if (!response.ok) throw new Error(`Example character could not be loaded (${response.status})`);
         return response.json();

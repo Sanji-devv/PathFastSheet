@@ -62,51 +62,76 @@ class FastSheetRequestHandler(BaseHTTPRequestHandler):
             return x_token.strip()
         return self._get_cookie_token()
 
-    def _get_current_user(self) -> Tuple[object, Optional[str]]:
-        token = self._get_session_token()
-        return self.auth_controller.get_or_create_user(token)
+    def _get_current_user(self) -> Optional[object]:
+        return self.auth_controller.get_user(self._get_session_token())
+
+    def _require_authenticated_user(self) -> Optional[object]:
+        user = self._get_current_user()
+        if not user:
+            token = self._get_session_token()
+            clear_cookies = ["pf_session_token=; Path=/; Max-Age=0"] if token else None
+            self.send_json(
+                {'error': 'Authentication required. Please log in.', 'auth_required': True},
+                status=401,
+                set_cookies=clear_cookies
+            )
+            return None
+        return user
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
 
-        user, new_token = self._get_current_user()
-        set_cookies = []
-        if new_token:
-            set_cookies.append(f"pf_session_token={new_token}; Path=/; SameSite=Lax; Max-Age=2592000")
-
         try:
             if path == '/api/auth/me':
-                self.send_json({
-                    'status': 'ok',
-                    'user': user.to_dict(),
-                    'token': self._get_session_token() or new_token
-                }, set_cookies=set_cookies)
+                token = self._get_session_token()
+                user = self.auth_controller.get_user(token)
+                if user:
+                    self.send_json({
+                        'status': 'ok',
+                        'authenticated': True,
+                        'user': user.to_dict(),
+                        'token': token
+                    })
+                else:
+                    clear_cookies = ["pf_session_token=; Path=/; Max-Age=0"] if token else None
+                    self.send_json({
+                        'status': 'ok',
+                        'authenticated': False,
+                        'user': None,
+                        'token': None
+                    }, set_cookies=clear_cookies)
 
             elif path in ('/api/files', '/api/characters'):
+                user = self._require_authenticated_user()
+                if not user:
+                    return
                 data = self.character_controller.list_files(user_id=user.id)
-                self.send_json(data, set_cookies=set_cookies)
+                self.send_json(data)
 
             elif path in ('/api/load', '/api/load-character'):
+                user = self._require_authenticated_user()
+                if not user:
+                    return
                 filename = query.get('file', ['Caspian_Blade.json'])[0]
                 try:
                     data = self.character_controller.load_character(user_id=user.id, filename=filename)
-                    self.send_json(data, set_cookies=set_cookies)
+                    self.send_json(data)
                 except FileNotFoundError:
-                    self.send_json({'error': f'File not found: {filename}'}, status=404, set_cookies=set_cookies)
+                    self.send_json({'error': f'File not found: {filename}'}, status=404)
 
             elif path == '/api/templates':
                 data = self.character_controller.list_templates()
-                self.send_json(data, set_cookies=set_cookies)
+                self.send_json(data)
 
             elif path == '/api/load-template':
                 filename = query.get('file', ['Caspian_Blade.json'])[0]
                 try:
                     data = self.character_controller.load_template(filename)
-                    self.send_json(data, set_cookies=set_cookies)
+                    self.send_json(data)
                 except FileNotFoundError:
-                    self.send_json({'error': f'Template not found: {filename}'}, status=404, set_cookies=set_cookies)
+                    self.send_json({'error': f'Template not found: {filename}'}, status=404)
 
             else:
                 target_file, mime_type = self.static_controller.resolve_file(path)
@@ -115,7 +140,7 @@ class FastSheetRequestHandler(BaseHTTPRequestHandler):
                 else:
                     self.send_error(404, "File Not Found")
         except Exception as e:
-            self.send_json({'error': str(e)}, status=500, set_cookies=set_cookies)
+            self.send_json({'error': str(e)}, status=500)
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -134,12 +159,8 @@ class FastSheetRequestHandler(BaseHTTPRequestHandler):
                 self.send_json({'error': 'Invalid PDF file. Please upload a valid Pathfinder AcroForm PDF.'}, status=400)
                 return
             try:
-                user, new_token = self._get_current_user()
-                set_cookies = []
-                if new_token:
-                    set_cookies.append(f"pf_session_token={new_token}; Path=/; SameSite=Lax; Max-Age=2592000")
                 char_data = self.character_controller.import_pdf(pdf_bytes)
-                self.send_json({'status': 'ok', 'character': char_data}, set_cookies=set_cookies)
+                self.send_json({'status': 'ok', 'character': char_data})
                 return
             except Exception as e:
                 import traceback
@@ -152,11 +173,6 @@ class FastSheetRequestHandler(BaseHTTPRequestHandler):
         except Exception as e:
             self.send_json({'error': f'Invalid JSON format: {e}'}, status=400)
             return
-
-        user, new_token = self._get_current_user()
-        set_cookies = []
-        if new_token:
-            set_cookies.append(f"pf_session_token={new_token}; Path=/; SameSite=Lax; Max-Age=2592000")
 
         try:
             if path == '/api/auth/register':
@@ -175,13 +191,16 @@ class FastSheetRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(res, set_cookies=["pf_session_token=; Path=/; Max-Age=0"])
 
             elif path in ('/api/save', '/api/save-character'):
+                user = self._require_authenticated_user()
+                if not user:
+                    return
                 filename = query.get('file', [''])[0]
                 if not filename and isinstance(payload, dict):
                     filename = payload.get('filename', '')
                     if 'data' in payload and isinstance(payload['data'], dict):
                         payload = payload['data']
                 res = self.character_controller.save_character(user_id=user.id, filename=filename, data=payload)
-                self.send_json(res, set_cookies=set_cookies)
+                self.send_json(res)
 
             elif path in ('/api/generate-pdf', '/api/preview-pdf'):
                 as_attachment = (path == '/api/generate-pdf')
@@ -192,36 +211,25 @@ class FastSheetRequestHandler(BaseHTTPRequestHandler):
                 self.send_header('Content-Disposition', disposition)
                 self.send_header('Content-Length', str(len(pdf_bytes)))
                 self.send_header('X-Saved-Path', str(out_path.name) if out_path else f"{safe_name}.pdf")
-                for c in set_cookies:
-                    self.send_header('Set-Cookie', c)
                 self.end_headers()
                 self.wfile.write(pdf_bytes)
 
             elif path == '/api/calculate-abilities':
                 res = self.character_controller.calculate_abilities(payload)
-                self.send_json(res, set_cookies=set_cookies)
+                self.send_json(res)
 
             elif path in ('/api/delete-character', '/api/delete'):
+                user = self._require_authenticated_user()
+                if not user:
+                    return
                 filename = payload.get('filename', '') if isinstance(payload, dict) else ''
                 if not filename:
                     filename = query.get('file', [''])[0]
                 if not filename:
-                    self.send_json({'error': 'Filename is required'}, status=400, set_cookies=set_cookies)
+                    self.send_json({'error': 'Filename is required'}, status=400)
                     return
                 res = self.character_controller.delete_character(user_id=user.id, filename=filename)
-                self.send_json(res, set_cookies=set_cookies)
-
-            elif path == '/api/import-pdf':
-                content_type = self.headers.get('Content-Type', '')
-                pdf_bytes = self._extract_pdf_from_multipart(body, content_type)
-                if pdf_bytes is None:
-                    # Fallback: treat raw body as PDF bytes
-                    pdf_bytes = body
-                if not pdf_bytes or pdf_bytes[:4] != b'%PDF':
-                    self.send_json({'error': 'Invalid PDF file. Please upload a valid Pathfinder AcroForm PDF.'}, status=400, set_cookies=set_cookies)
-                    return
-                char_data = self.character_controller.import_pdf(pdf_bytes)
-                self.send_json({'status': 'ok', 'character': char_data}, set_cookies=set_cookies)
+                self.send_json(res)
 
             else:
                 self.send_error(404, "Endpoint Not Found")
@@ -386,4 +394,6 @@ class FastSheetServer:
             server.serve_forever()
         except KeyboardInterrupt:
             print("\n[INFO] Server shutting down...")
+        finally:
+            self.auth_controller.flush()
             server.server_close()
